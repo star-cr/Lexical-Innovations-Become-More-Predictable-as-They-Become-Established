@@ -1,0 +1,646 @@
+---
+title: "Lexical innovation: sample construction and supplementary analyses"
+lang: en
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+    toc_float: true
+    code_folding: hide
+    self_contained: true
+    mathjax: null
+---
+
+## 1. Rebuild the analytical samples
+
+This report starts with the word-by-decade history, lexical labels, semantic similarity and PMI entropy. Notebooks 01 to 04 prepare those inputs. Only shared functions are imported from 05; its prepared samples and fitted results are not used.
+
+The main analyses and S7.1 preserve the reference years of previously matched controls. In each sample, the two lowercase controls `true` and `false` receive the next two draws from the corresponding target-year distribution. S7.3 uses its own matching rule.
+
+```{r import-functions, warning=FALSE}
+# All report-specific chunks in 05 have purl=FALSE.
+shared <- tempfile(fileext = ".R")
+invisible(knitr::purl("05_main.Rmd", output = shared, documentation = 0L, quiet = TRUE))
+source(shared, local = TRUE)
+# Both designs use 11 observations per word.
+windows <- list(new = seq(0, 100, 10), unstable = seq(-50, 50, 10))
+anchors <- c(new = "Emerge_year_COHA", unstable = "change_year")
+```
+
+### 1.1. Word labels and historical measures
+
+Apply the short-word filter before classification. A new form must pass the COHA run and early Google screen. A discrepancy greater than 50 years excludes it **only when both dates are available**. A change requires an old form and a semantic-change date. For remaining old forms, stability is evaluated over finite similarity values in the history panel, not by demanding twenty observations. Change labels take priority. The full similarity matrix independently verifies change dates.
+
+```{r read-and-classify}
+load_inputs <- function(data_dir) {
+  csv <- function(path, ...) read.csv(file.path(data_dir, path), ...)
+  measures <- c("word", "year", "is_keep", "Emerge_year_Google",
+    "semantic_sim_2000", "log2_Freq_COHA", "log2_Freq_Google2012",
+    "sur_mean_KENLM", "COHA_estimates", "sur_mean_GPT2", "new_old_COHA",
+    "Emerge_year_COHA", "new", "change_year", "pmi_entropy_500")
+  # Verify the archived short-word flag before removing any word-decade rows.
+  # Both files together are the original history, without reordering the rows.
+  if (dir.exists(file.path(data_dir, "history"))) {
+    chunks <- c("history/history_1840_1920.csv.gz", "history/history_1930_2000.csv.gz")
+    history_df <- bind_rows(lapply(chunks, csv))
+  } else {
+    history_df <- csv("history_df.csv")
+  }
+  stopifnot(nrow(history_df) == 1112276L,
+            identical(unique(history_df$year), seq(1840L, 2000L, 10L)))
+  full <- csv("semantic_similarity.csv.gz", check.names = FALSE)
+  decades <- as.character(seq(1800, 1990, 10))
+  stopifnot(nrow(full) == 50000L, !anyDuplicated(full$word),
+            all(decades %in% names(full)))
+  # The history must already contain scores for both lowercase controls.
+  keys <- history_df |> filter(word %in% c("true", "false"), year < 2000)
+  stopifnot(nrow(keys) == 32L, all(is.finite(keys$semantic_sim_2000)))
+  history_df <- history_df |>
+    select(all_of(measures), word_length, is_word) |>
+    mutate(cutoff = case_when(
+      as.logical(is_word) & word_length == 1 ~ -8,
+      as.logical(is_word) & word_length == 2 ~ -12,
+      TRUE ~ NA_real_))
+  keep <- with(history_df, is.na(cutoff) |
+    (!is.na(log2_Freq_Google2012) & log2_Freq_Google2012 > cutoff))
+  stopifnot(all(keep == as.logical(history_df$is_keep)))
+  flagged <- history_df[!keep, ] |> select(word, year, cutoff, log2_Freq_Google2012, COHA_estimates)
+  raw <- history_df[keep, measures] |> distinct()
+  rm(history_df)
+  # Notebook 04 has already joined the word-level labels and word-decade entropy.
+  stopifnot(!anyDuplicated(raw[c("word", "year")]))
+  classified <- raw |>
+    group_by(word) |>
+    mutate(stable = any(is.finite(semantic_sim_2000)) &&
+      all(semantic_sim_2000[is.finite(semantic_sim_2000)] > .45)) |>
+    ungroup() |>
+    mutate(newold = case_when(
+      new_old_COHA == "new" & new == 1 ~ "new",
+      new_old_COHA == "old" & !is.na(change_year) ~ "unstable",
+      new_old_COHA == "old" & stable ~ "old&stable"
+    ), gap = Emerge_year_COHA - Emerge_year_Google) |>
+    filter(!is.na(newold) | new_old_COHA == "old")
+  tagged <- filter(classified, !is.na(newold))
+  # Published figure: date agreement is tested only when Google provides a date.
+  words <- tagged |> filter(newold != "new" | (is.finite(Emerge_year_COHA) &
+    (is.na(Emerge_year_Google) | abs(gap) <= 50)))
+  sim <- full |> select(word, all_of(decades)) |>
+    pivot_longer(-word, names_to = "year", names_transform = list(year = as.integer),
+      values_to = "similarity") |> filter(is.finite(similarity))
+  # The reference decade (2000) is compared with itself, not a 21st input column.
+  history <- sim |> summarise(waves = n_distinct(year), lowest = min(similarity),
+    initial = first(similarity[year == 1800]),
+    first_crossing = first(year[similarity > .70]), .by = word)
+  # Recompute semantic-change dates independently from the historical embeddings.
+  changes <- history |> filter(word %in% classified$word[classified$new_old_COHA == "old"],
+    initial < .45, is.finite(first_crossing))
+  archived <- distinct(filter(tagged, newold == "unstable"), word, first_crossing = change_year)
+  stopifnot(dplyr::setequal(select(changes, word, first_crossing), archived))
+  list(raw = raw, tagged = tagged, words = words, similarity = sim, flagged = flagged,
+       form_audit = audit_forms(words),
+       coha_n = n_distinct(raw$word[raw$new_old_COHA == "new"], na.rm = TRUE))
+}
+
+audit_forms <- function(words) {
+  forms <- words |> filter(newold == "new") |>
+    mutate(age = year - Emerge_year_COHA, wave = age %in% windows$new)
+  forms |> summarise(coha_year = first(Emerge_year_COHA), google_year = first(Emerge_year_Google),
+    surprisal = sum(wave) == 11L && all(is.finite(COHA_estimates[wave]) & COHA_estimates[wave] >= 1 &
+      is.finite(sur_mean_KENLM[wave]) & sur_mean_KENLM[wave] > 0 & is.finite(log2_Freq_COHA[wave])),
+    diversity = sum(wave) == 11L && all(is.finite(pmi_entropy_500[wave])), .by = word) |>
+    mutate(in_main = surprisal & diversity)
+}
+
+x <- load_inputs(data_dir)
+a <- x$form_audit
+screen <- tibble(step = c("COHA new label", "Also absent in early Google",
+  "Date screen (including undated)", "Full 3-gram coverage", "Also complete diversity"),
+  words = c(x$coha_n, n_distinct(x$tagged$word[x$tagged$newold == "new"]),
+            nrow(a), sum(a$surprisal), sum(a$in_main)))
+knitr::kable(screen)
+csv_out(screen, "New_form_screen")
+csv_out(a, "New_form_eligibility")
+csv_out(x$flagged, "Short_word_exclusions")
+```
+
+There are `r sum(is.na(a$google_year))` undated candidates after screening, of which `r sum(is.na(a$google_year) & a$in_main)` enter the main analysis. They cannot appear in the date scatterplot.
+
+### 1.2. Align histories and select the shared controls
+
+Check target words at eleven waves. Draw one pseudo-year per established word from eligible target dates **before** checking control coverage. Repeat for the other alignment. Intersect control identities after checking both windows. Each control keeps the same assigned year for every outcome within an alignment. S7.1 draws from its own stricter groups.
+
+```{r select-panels}
+complete_panel <- function(data, waves) {
+  data |> filter(relative_year %in% waves) |> group_by(word) |>
+    filter(n_distinct(relative_year) == length(waves)) |> ungroup()
+}
+
+align_panel <- function(data, target, min_target = 1L, min_control = min_target,
+                        keep_assignment = FALSE, joint = FALSE) {
+  waves <- windows[[target]]
+  condition <- function(x, min) is.finite(x) & x >= min
+  # Keep all controls in the draw, even if they have incomplete observations.
+  data <- data |> mutate(usable = !joint | (is.finite(pmi_entropy_500) &
+    is.finite(log2_Freq_COHA) & is.finite(sur_mean_KENLM) & sur_mean_KENLM > 0))
+  selected <- data |> filter(newold == target, usable, condition(COHA_estimates, min_target)) |>
+    mutate(relative_year = year - .data[[anchors[[target]]]]) |> complete_panel(waves)
+  target_years <- data |> filter(newold == target, word %in% selected$word) |>
+    distinct(word, Y0 = .data[[anchors[[target]]]])
+  pool <- data |> filter(newold == control)
+  old_words <- unique(pool$word)
+  # Append the restored keys in source order so earlier controls keep their draws.
+  restored <- old_words %in% c("true", "false")
+  stopifnot(sum(restored) == 2L)
+  old_words <- c(old_words[!restored], old_words[restored])
+  stopifnot(nrow(target_years) > 0L, !anyDuplicated(target_years$word))
+  set.seed(123)
+  lookup <- tibble(word = old_words,
+    Y0 = target_years$Y0[sample.int(nrow(target_years), length(old_words), replace = TRUE)])
+  # Assign once to the whole pool, then test each word in its own window.
+  old <- pool |> inner_join(lookup, by = "word", relationship = "many-to-one") |>
+    mutate(relative_year = year - Y0) |> filter(relative_year %in% waves)
+  eligible <- old |> filter(usable, condition(COHA_estimates, min_control)) |> complete_panel(waves)
+  rows <- bind_rows(selected |> mutate(Y0 = year - relative_year), eligible) |>
+    select(-usable) |> mutate(log_lift = -sur_mean_KENLM - log2_Freq_COHA)
+  if (!keep_assignment) return(rows)
+  coverage <- old |> summarise(waves = n_distinct(relative_year),
+    minimum = min(COHA_estimates), .by = word)
+  coverage <- lookup |> left_join(coverage, by = "word") |>
+    mutate(waves = replace_na(waves, 0L), passed = word %in% eligible$word)
+  list(rows = rows, coverage = coverage)
+}
+
+intersect_controls <- function(panels) {
+  common <- Reduce(intersect, lapply(panels, function(x) x$word[x$newold == control]))
+  lapply(panels, function(x) filter(x, newold != control | word %in% common))
+}
+
+prepare_cohorts <- function(words) {
+  targets <- names(windows)
+
+  # Select jointly complete targets first. Draw once per word and analysis,
+  # then use the same rows for all four outcomes.
+  drawn <- setNames(lapply(targets, function(k)
+    align_panel(words, k, joint = TRUE, keep_assignment = TRUE)), targets)
+  joint <- lapply(drawn, "[[", "rows")
+  paired <- intersect_controls(joint)
+  main <- paired
+  for (k in targets) {
+    d <- paired[[k]]
+    stopifnot(all(count(d, word)$n == length(windows[[k]])),
+      all(is.finite(d$pmi_entropy_500)), all(is.finite(d$log_lift)),
+      all(d$year - d$Y0 == d$relative_year), !anyDuplicated(distinct(d, word, Y0)$word))
+  }
+
+  # S7.1: draw separately from each eligible target group, not from the main sample.
+  strict <- setNames(lapply(targets, function(k)
+    align_panel(words, k, min_target = 30L, min_control = 30L, keep_assignment = TRUE)), targets)
+
+  main_selection <- bind_rows(lapply(targets, function(k) {
+    counts <- function(d, g) n_distinct(d$word[d$newold == g])
+    tibble(analysis = k, target_pool = counts(words, k),
+      target_joint = counts(paired[[k]], k), control_pool = counts(words, control),
+      control_pass = counts(joint[[k]], control), control_final = counts(paired[[k]], control))
+  }))
+
+  list(main = main, main_selection = main_selection, assigned_main = lapply(drawn, "[[", "coverage"),
+    strict30 = lapply(strict, "[[", "rows"), assigned30 = lapply(strict, "[[", "coverage"))
+}
+cohorts <- prepare_cohorts(x$words)
+stopifnot(setequal(a$word[a$in_main], filter(cohorts$main$new, newold == "new")$word))
+knitr::kable(cohorts$main_selection)
+csv_out(cohorts$main_selection, "Main_selection")
+csv_out(bind_rows(cohorts$assigned_main, .id = "cohort"), "Main_control_years")
+```
+
+### 1.3. Write the main report inputs
+
+Figure 1 only needs the 1800 distribution, five histories and a cross-word mean per decade. All four outcomes in Figure 4 and the main models use the same panel.
+
+```{r export-analyses}
+folder <- analysis_dir
+dir.create(folder, showWarnings = FALSE, recursive = TRUE)
+write_panel <- function(d, filename) {
+  con <- gzfile(file.path(folder, filename), "wt")
+  on.exit(close(con))
+  write.csv(d, con, row.names = FALSE)
+}
+panel <- bind_rows(cohorts$main, .id = "cohort") |>
+  select(cohort, word, newold, year, Y0, relative_year, sur_mean_KENLM,
+         log2_Freq_COHA, log_lift, pmi_entropy_500)
+write_panel(panel, "main_panel.csv.gz")
+shown <- c("broadcast", "car", "cute", "fudge", "addict")
+means <- x$similarity |> summarise(similarity = mean(similarity), .by = year) |>
+  mutate(word = "Mean across\nall words")
+write_panel(bind_rows(filter(x$similarity, year == 1800 | word %in% shown), means),
+            "similarity_plot.csv.gz")
+examples <- x$raw |> filter(word %in% c("broadcast", "gay")) |>
+  select(word, year, log2_Freq_COHA, semantic_sim_2000, sur_mean_KENLM, sur_mean_GPT2)
+write.csv(examples, file.path(folder, "examples.csv"), row.names = FALSE)
+knitr::kable(summarise(panel, words = n_distinct(word), observations = n(), .by = c(cohort, newold)))
+```
+
+## S1.2. COHA genre composition
+
+Figure S1.2 shows each genre's share of the decade total. Zero shares are omitted from the display only.
+
+```{r s1-2, fig.width=6, fig.height=6, out.width='75%'}
+genre_figure <- function(counts) {
+  genres <- c("fiction", "magazine", "news", "nonfiction")
+  stopifnot(all(rowSums(counts[genres]) == counts$total))
+  # Break the line at zero shares without changing the denominator.
+  d <- counts |> pivot_longer(all_of(genres), names_to = "genre", values_to = "n") |>
+    arrange(genre, year) |> mutate(segment = cumsum(n == 0), .by = genre) |> filter(n > 0)
+  ggplot(d, aes(year, n / total, color = genre, group = interaction(genre, segment))) +
+    geom_line() + geom_point() +
+    scale_color_manual(values = c(fiction = "#0072B2", magazine = "#D55E00",
+      news = "#009E73", nonfiction = "#CC79A7"), name = NULL) +
+    scale_y_continuous(labels = scales::label_percent(), limits = c(0, 1)) +
+    labs(x = "Year", y = "Share of total words") + paper_theme +
+    theme(legend.position = "bottom", legend.text = element_text(size = 13))
+}
+
+counts <- read.csv(file.path(data_dir, "frequency_data/coha_genre_counts.csv"))
+fig(genre_figure(counts), "Figure_S1_2")
+```
+
+## S2.1. Emergence dates
+
+Only candidates with two known dates have coordinates. The dashed lines mark the inclusive 50-year tolerance.
+
+```{r s2-1, fig.width=6, fig.height=6, out.width='75%'}
+agreement_figure <- function(tagged) {
+  d <- tagged |> filter(newold == "new", is.finite(gap)) |>
+    distinct(word, Emerge_year_Google, Emerge_year_COHA, gap) |>
+    mutate(selection = if_else(abs(gap) <= 50, "Included", "Excluded")) |> arrange(selection)
+  totals <- table(d$selection)
+  keys <- c("Included", "Excluded")
+  ggplot(d, aes(Emerge_year_Google, Emerge_year_COHA, color = selection)) +
+    geom_abline(intercept = c(-50, 50), slope = 1, linetype = "dashed", color = "grey35") +
+    geom_point(size = 1.1, alpha = .55) + coord_fixed(xlim = c(1850, 2000), ylim = c(1850, 2000)) +
+    scale_x_continuous(breaks = seq(1850, 2000, 25)) + scale_y_continuous(breaks = seq(1850, 2000, 25)) +
+    scale_color_manual(values = c(Included = "#D7191C", Excluded = "grey70"), name = NULL,
+      breaks = keys, labels = sprintf("%s (N = %s)", keys, scales::comma(as.numeric(totals[keys])))) +
+
+    labs(x = "Google-estimated emergence year", y = "COHA-estimated emergence year") +
+    paper_theme + theme(legend.position = "bottom")
+}
+
+fig(agreement_figure(x$tagged), "Figure_S2_1")
+```
+
+## S4.1. Language model benchmark
+
+Notebook 07 recomputes this plot and its 600 points from word-level means for six training conditions. A cutoff t includes words with more than t estimates. This benchmark is separate from the historical panel.
+
+```{r s4-1, fig.width=7.5, fig.height=5}
+# Read the benchmark from notebook 07 and publish only its PDF.
+benchmark <- file.path(data_dir, "S4_1")
+points <- read.csv(file.path(benchmark, "Figure_S4_1_points.csv"))
+stopifnot(nrow(points) == 600L, all(is.finite(points$r)))
+stopifnot(file.copy(file.path(benchmark, "Figure_S4_1.pdf"), out, overwrite = TRUE))
+
+# Display the same points in HTML without requiring a separate PNG.
+training_labels <- c(
+  "2000s" = "2000 (6M tokens)", "2000l" = "2000 (13M tokens)",
+  "1990" = "1990–2000 (25M tokens)", "1980" = "1980–2000 (35M tokens)",
+  "1970" = "1970–2000 (45M tokens)", "1960" = "1960–2000 (50M tokens)"
+)
+points$condition <- factor(points$condition, levels = names(training_labels))
+stopifnot(!anyNA(points$condition), all(table(points$condition) == 100L))
+ggplot(points, aes(threshold, r, colour = condition, size = n)) +
+  geom_point(alpha = .7) +
+  scale_size_area(max_size = 1.6, guide = "none") +
+  scale_colour_manual(values = c("#E41A1C", "#377EB8", "#984EA3", "#FFFF33", "#F781BF", "#999999"),
+                      labels = unname(training_labels)) +
+  scale_x_continuous(breaks = seq(0, 100, 20)) +
+  coord_cartesian(xlim = c(0, 101), ylim = c(.6, .8), expand = FALSE) +
+  labs(x = "Number of Surprisal Estimates", y = "Correlation between 3-gram and GPT-2 Surprisal",
+       colour = "Training Corpus") +
+  theme_bw(base_size = 11) + theme(panel.grid.minor = element_blank())
+```
+
+## S6. Frequency comparisons
+
+S6.1 compares log frequencies within study words with paired values in at least eight of seventeen decades. S6.2 correlates frequencies across study words in each decade. S6.3 uses the wider filtered vocabulary with at least 30 COHA estimates, retaining finite pairs separately for each source.
+
+```{r s6-data}
+pearson <- function(x, y, min_n = 3L) {
+  keep <- is.finite(x) & is.finite(y)
+  n <- sum(keep)
+  tibble(n = n, r = if (n >= min_n && sd(x[keep]) > 0 && sd(y[keep]) > 0) cor(x[keep], y[keep]) else NA_real_)
+}
+
+frequency_checks <- function(raw, labeled) {
+  # SI S6.1 specifies paired frequencies in at least 8 of the 17 decades.
+  within_words <- labeled |>
+    filter(year %in% seq(1840, 2000, 10),
+           is.finite(log2_Freq_COHA), is.finite(log2_Freq_Google2012)) |>
+    group_by(word, newold) |>
+    reframe(pearson(log2_Freq_COHA, log2_Freq_Google2012, min_n = 8L)) |>
+    filter(is.finite(r)) |> select(word, n, r, newold)
+
+  by_decade <- function(d) d |> filter(between(year, 1840, 2000)) |> group_by(year) |>
+    reframe(pearson(log2_Freq_COHA, log2_Freq_Google2012))
+  annual <- by_decade(labeled)
+  assoc <- raw |> filter(COHA_estimates >= 30) |>
+    pivot_longer(c(log2_Freq_COHA, log2_Freq_Google2012), names_to = "corpus", values_to = "frequency") |>
+    group_by(year, corpus) |> reframe(pearson(frequency, sur_mean_KENLM))
+  p1 <- ggplot(within_words, aes(r)) +
+    geom_histogram(binwidth = .05, boundary = 0, fill = "#4C78A8", color = "white") +
+    geom_vline(xintercept = 0, linetype = "dashed", color = "grey60") +
+    scale_x_continuous(breaks = seq(-1, 1, .25)) + coord_cartesian(xlim = c(-1, 1)) +
+    labs(x = "Within-word correlation", y = "Word count",
+         title = "Google and COHA frequency alignment") +
+    paper_theme + theme(plot.title = element_text(hjust = .5))
+
+  p2 <- ggplot(annual, aes(year, r)) + geom_line(color = "#2C7BB6") +
+    geom_point(aes(size = n), color = "#2C7BB6") + coord_cartesian(ylim = c(0, 1)) +
+    labs(x = "Year", y = NULL, size = "Sample size (n)", title = "Correlation between Google2012 and COHA log frequency") +
+    paper_theme + theme(legend.position = "bottom")
+  p3 <- ggplot(assoc, aes(year, r, color = corpus)) + geom_line() + geom_point(aes(size = n)) +
+    scale_color_manual(values = c("#2C7BB6", "#D7191C"), name = NULL,
+      labels = c("COHA frequency", "Google Books frequency")) +
+    labs(x = "Year", y = "Correlation with 3-gram surprisal (r)", size = "Sample size (n)") +
+    guides(color = guide_legend(order = 1), size = guide_legend(order = 2, nrow = 1)) +
+    scale_size_continuous(breaks = scales::breaks_pretty(n = 3)) +
+    paper_theme + theme(legend.position = "bottom", legend.box = "vertical")
+  list(p1 = p1, p2 = p2, p3 = p3, within = within_words, annual = annual,
+       all_annual = by_decade(raw), assoc = assoc)
+}
+
+freq <- frequency_checks(x$raw, x$words)
+csv_out(freq$within, "S6_1_word_correlations")
+csv_out(freq$annual, "S6_2_decadal_correlations")
+csv_out(freq$all_annual, "S6_2_all_words_check")
+csv_out(freq$assoc, "S6_3_surprisal_correlations")
+```
+
+### Figure S6.1
+
+```{r s6-1, fig.width=5, fig.height=5, out.width='75%'}
+fig(freq$p1, "Figure_S6_1")
+```
+
+### Figure S6.2
+
+```{r s6-2, fig.width=6.5, fig.height=4.5}
+fig(freq$p2, "Figure_S6_2")
+```
+
+### Figure S6.3
+
+```{r s6-3, fig.width=6.5, fig.height=4.5}
+fig(freq$p3, "Figure_S6_3")
+```
+
+## S7.1. At least 30 estimates at every wave
+
+This is not a subset filtered from the contextual-diversity panel. Entropy coverage is not required. The controls must pass both newly assigned windows. The plot and the two models use identical observations.
+
+```{r s7-1-selection}
+assigned <- cohorts$assigned30
+audit <- inner_join(assigned$new, assigned$unstable, by = "word",
+    suffix = c("_emergence", "_change"), relationship = "one-to-one") |>
+  mutate(retained = passed_emergence & passed_change)
+csv_out(audit, "S7_1_control_years")
+si_panels <- intersect_controls(cohorts$strict30)
+for (k in names(si_panels)) {
+  z <- si_panels[[k]]
+  stopifnot(setequal(z$word[z$newold == control], audit$word[audit$retained]),
+    all(z$COHA_estimates >= 30), all(is.finite(z$log_lift)), all(z$year - z$Y0 == z$relative_year),
+    all(z$relative_year %in% windows[[k]]), !anyDuplicated(z[c("word","relative_year")]),
+    all(count(z, word)$n == 11L))
+}
+knitr::kable(summarise(audit, pool = n(), first = sum(passed_emergence),
+  second = sum(passed_change), both = sum(retained)), col.names =
+  c("Control pool", "Emergence window", "Change window", "Both windows"))
+```
+
+```{r s7-1-figure, fig.width=6.5, fig.height=4.5}
+si_fig <- trajectory_figure(outcome_rows(si_panels), names(metric_title)[1:3])
+
+csv_out(si_fig$stats, "Figure_S7_1_point_statistics")
+fig(si_fig$plot, "Figure_S7_1")
+```
+
+```{r s7-1-models, results='asis'}
+fit_si <- function(panel) lapply(names(panel), function(k) fit_model(panel[[k]], "sur_mean_KENLM", k)) |>
+  setNames(names(panel))
+si <- fit_si(si_panels)
+
+for (k in names(si)) {
+  # Check every word and wave, not just the total on the legend.
+  d <- si[[k]]$data
+  stopifnot(identical(as.character(d$word), si_panels[[k]]$word),
+    identical(d$relative_year, si_panels[[k]]$relative_year),
+    nobs(si[[k]]$model) == 11L * n_distinct(d$word))
+}
+save_table(si, "Table_S7_1")
+csv_out(model_sizes(si), "Table_S7_1_sample_sizes")
+```
+
+## S7.2. Simple slopes of the main models
+
+Refit the main models on the freshly constructed panels. Standardized and original units are two scales of the same predictions, holding log frequency at its mean. The slope tests compare each slope to zero. The time-by-type interaction in Table 1 compares the slopes to one another.
+
+```{r s7-2}
+main <- fit_main(cohorts$main)
+slope_tests <- function(fits) {
+  bind_rows(lapply(fits, function(f) {
+    s <- interactions::sim_slopes(f$model, pred = time_z, modx = newold,
+      data = f$data, centered = "all", johnson_neyman = FALSE, confint = TRUE)
+    slopes <- as_tibble(s$slopes, .name_repair = "minimal")
+    groups <- as.character(slopes[[1]])
+    n <- table(distinct(f$data, word, newold)$newold)
+    # Check the reference slope and the sum of the time and interaction terms.
+    b <- lme4::fixef(f$model)
+    expected <- b["time_z"] + (groups == control) * b["time_z:newoldold&stable"]
+    stopifnot(setequal(groups, c(f$target, control)), max(abs(slopes[["Est."]] - expected)) < 1e-5)
+    mutate(slopes, words = as.integer(n[groups]))
+  }), .id = "model")
+}
+
+# Predict once and invert the outcome scaling for the second row.
+slope_predictions <- function(f) {
+  d <- f$data
+  years <- seq(min(d$relative_year), max(d$relative_year))
+  z <- (years - mean(d$relative_year)) / sd(d$relative_year)
+  term <- paste0("time_z [", paste(sprintf("%.10f", z), collapse = ","), "]")
+  p <- sjPlot::plot_model(f$model, type = "pred", terms = c(term, "newold"),
+    pred.type = "fe", ci.lvl = .95, show.data = FALSE)
+  nd <- data.frame(time_z = p$data$x, newold = as.character(p$data$group), frequency_z = 0)
+  stopifnot(nrow(nd) == 2 * length(years),
+    max(abs(p$data$predicted - predict(f$model, newdata = nd, re.form = NA))) < 1e-6)
+  standardized <- as_tibble(p$data) |>
+    mutate(year = round(x * sd(d$relative_year) + mean(d$relative_year)))
+  raw <- standardized |>
+    mutate(across(c(predicted, conf.low, conf.high), ~ .x * sd(d$response) + mean(d$response)))
+  list(standardized = standardized, raw = raw, target = f$target, outcome = f$outcome)
+}
+
+slope_panel <- function(f, unit, metric_titles) {
+  group_title <- c(new = "Newly emerged forms", unstable = "Semantic change words")[[f$target]]
+  metric <- metric_title[[f$outcome]]
+  if (unit == "standardized") metric <- paste("Standardized", tolower(metric))
+  ticks <- if (f$target == "new") seq(0, 100, 20) else seq(-50, 50, 25)
+  ggplot(f[[unit]], aes(year, predicted, color = group, fill = group)) +
+    geom_vline(xintercept = 0, color = "grey65", linetype = "dashed") +
+    geom_ribbon(aes(ymin = conf.low, ymax = conf.high), color = NA, alpha = .16) +
+    geom_line(linewidth = 1.1) + scale_x_continuous(breaks = ticks) +
+    scale_color_manual(values = word_color) + scale_fill_manual(values = word_color) +
+    labs(x = "Years since Y0", title = if (metric_titles) metric else group_title,
+      y = if (!metric_titles) sub("^Standardized ", "Standardized\n", metric)) +
+    paper_theme + theme(legend.position = "none",
+      plot.title = element_text(hjust = .5, face = "plain", size = if (metric_titles) 11.5 else 14),
+      plot.margin = margin(7, 8, 6, 8))
+}
+
+slope_figure <- function(predictions, units, metric_titles = FALSE) {
+  # Arrange standard scores above original units in the same model order.
+  panels <- do.call(c, lapply(units, function(u) lapply(predictions, slope_panel, u, metric_titles)))
+  body <- plot_grid(plotlist = panels, nrow = 2, labels = LETTERS[seq_along(panels)],
+                    label_size = 13, align = "hv", axis = "tblr")
+  counts <- model_sizes(main) |> distinct(newold, words)
+  stopifnot(nrow(counts) == 3L, !anyDuplicated(counts$newold))
+  key <- legend_for(setNames(counts$words, as.character(counts$newold)),
+                    two_lines = length(units) == 1L, text_size = 12)
+  plot_grid(body, key, ncol = 1, rel_heights = c(1, if (metric_titles) .085 else .105))
+}
+
+predictions <- lapply(main, slope_predictions)
+simple <- slope_tests(main)
+csv_out(simple, "S7_2_simple_slopes")
+```
+
+```{r s7-2-figure, fig.width=12, fig.height=5.8}
+combined <- slope_figure(predictions, c("standardized", "raw"))
+fig(combined, "Figure_S7_2")
+```
+
+```{r s7-2-table, results='asis'}
+# These are group slopes, not contrasts. Put the reference group first in each pair.
+summary_slopes <- simple |>
+  arrange(match(model, names(main)), `Value of newold` == control) |>
+  transmute(
+  Analysis = analysis_label[vapply(main, `[[`, "", "target")[model]],
+  Outcome = vapply(main, function(f) metric_title[[f$outcome]], "")[model],
+  `Word type` = if_else(`Value of newold` == control, "Controls", "Lexical innovations"), N = words,
+  Slope = sprintf("%.4f", Est.), SE = sprintf("%.4f", S.E.),
+  `95% CI` = sprintf("[%.4f, %.4f]", `2.5%`, `97.5%`),
+  p = ifelse(p < .001, "< .001", sprintf("%.3f", p)))
+stopifnot(nrow(summary_slopes) == 8L, !anyNA(summary_slopes))
+tab_s72 <- knitr::kable(summary_slopes, "html", align = "lllrrrrr",
+  caption = "Simple slopes from Table 1. Lexical innovations are the reference group; controls are established, stable words.")
+writeLines(c('<!doctype html><meta charset="utf-8"><title>Simple slopes | S7.2</title>',
+  '<style>body{font:16px Georgia,serif}table{margin:2em auto;border-collapse:collapse}
+  caption{padding:1em}td,th{padding:.55em}thead,tbody{border-block:1px solid}</style>', tab_s72),
+  file.path(out, "Table_S7_2.html"), useBytes = TRUE)
+tab_s72
+```
+
+## S7.3. Shorter trajectories among excluded forms
+
+Exclude innovations with complete 3-gram coverage, whether or not entropy is complete. Require three initial observations and a lower final available log frequency than at onset. Match the control-year distribution to retained innovations of both kinds, then plot forms and controls only. Round mean continuous follow-up down to a complete decade and require full coverage through that horizon.
+
+```{r short-sample}
+# Match the distribution of eligible reference years for the short-window analysis.
+assign_years <- function(target, eligible, seed = 202611251L) {
+  set.seed(seed)
+  counts <- count(target, year) |> arrange(year)
+  eligible <- eligible |> filter(year %in% counts$year) |> arrange(word, year)
+  words <- unique(eligible$word)
+  expected <- length(words) * counts$n / sum(counts$n)
+  quota <- floor(expected)
+  extra <- order(-(expected - quota), counts$year)[seq_len(length(words) - sum(quota))]
+  quota[extra] <- quota[extra] + 1L
+  choices <- split(match(eligible$year, counts$year), factor(eligible$word, levels = words))
+  assigned <- integer(length(words))
+  for (i in order(lengths(choices), runif(length(words)))) {
+    y <- unique(choices[[i]])
+    open <- y[quota[y] > 0]
+    if (length(open)) assigned[i] <- open[sample.int(length(open), 1L, prob = quota[open])]
+    else {
+      best <- y[quota[y] == max(quota[y])]
+      assigned[i] <- best[sample.int(length(best), 1L)]
+    }
+    quota[assigned[i]] <- quota[assigned[i]] - 1L
+  }
+  # The archived data attain the quota without any exchanges.
+  stopifnot(all(quota == 0L))
+  tibble(word = words, Y0 = counts$year[assigned])
+}
+
+excluded_panel <- function(words, excluded_words) {
+  waves <- c(0, 10, 20)
+  finite <- words |> filter(COHA_estimates > 0, sur_mean_KENLM > 0, is.finite(sur_mean_KENLM), is.finite(log2_Freq_COHA))
+  innovations <- bind_rows(lapply(names(windows), function(k) {
+    finite |> filter(newold == k, !word %in% excluded_words) |>
+      mutate(Y0 = .data[[anchors[[k]]]], relative_year = year - Y0) |> complete_panel(waves)
+  }))
+  endpoints <- words |>
+    inner_join(distinct(innovations, word, Y0), by = "word", relationship = "many-to-one") |>
+    filter(year >= Y0, is.finite(log2_Freq_COHA)) |> arrange(word, year) |>
+    summarise(delta = last(log2_Freq_COHA) - first(log2_Freq_COHA), .by = word) |>
+    filter(delta < 0)
+  targets <- semi_join(innovations, endpoints, by = "word")
+  old <- filter(finite, newold == control)
+  eligible <- old
+  for (d in waves[-1]) eligible <- semi_join(eligible, transmute(old, word, year = year - d),
+    by = c("word", "year"))
+  chosen <- assign_years(filter(targets, relative_year == 0), eligible)
+  y0 <- bind_rows(select(filter(targets, newold == "new"), word, Y0) |> distinct(), chosen)
+  trajectories <- words |> inner_join(y0, by = "word", relationship = "many-to-one") |>
+    mutate(relative_year = year - Y0)
+  followup <- trajectories |> filter(newold == "new", between(relative_year, 0, 100)) |>
+    group_by(word) |> summarise(duration = {
+      ages <- seq(0, max(relative_year), 10)
+      missing <- setdiff(ages, relative_year[is.finite(log2_Freq_COHA)])
+      if (length(missing)) min(missing) - 10 else max(ages)
+    }, .groups = "drop")
+  horizon <- floor(mean(followup$duration) / 10) * 10
+  panel <- trajectories |> filter(COHA_estimates > 0, sur_mean_KENLM > 0, is.finite(log2_Freq_COHA)) |>
+    mutate(log_lift = -sur_mean_KENLM - log2_Freq_COHA) |> complete_panel(seq(0, horizon, 10))
+  stopifnot(horizon > 0, all(count(panel, word)$n == horizon / 10 + 1))
+
+  list(rows = panel, initial_n = nrow(followup), mean_years = mean(followup$duration),
+       horizon = horizon, followup = followup, match_pool = count(filter(targets, relative_year == 0), newold, Y0))
+
+}
+# S7.3 excludes targets with full 3-gram coverage. No pseudo-years are
+# needed to test these targets against their own observed dates.
+long_targets <- bind_rows(lapply(names(windows), function(k) {
+  x$words |> filter(newold == k, COHA_estimates >= 1, is.finite(sur_mean_KENLM),
+      sur_mean_KENLM > 0, is.finite(log2_Freq_COHA)) |>
+    mutate(relative_year = year - .data[[anchors[[k]]]]) |>
+    complete_panel(windows[[k]]) |> distinct(word, newold)
+}))
+stopifnot(setequal(a$word[a$surprisal], long_targets$word[long_targets$newold == "new"]))
+short <- excluded_panel(x$words, long_targets$word)
+knitr::kable(tibble(starting_forms = short$initial_n, average_years = short$mean_years,
+                    horizon = short$horizon))
+# Distinguish the pre-window duration sample from the final plotted words.
+csv_out(short$followup, "S7_3_initial_duration")
+followup <- x$words |> filter(newold == "new", word %in% short$rows$word,
+    is.finite(log2_Freq_COHA)) |>
+  summarise(Y0 = first(Emerge_year_COHA), last = max(year), .by = word) |>
+  mutate(full_century_possible = Y0 + 100 <= max(x$raw$year), in_final_decade = last == max(x$raw$year))
+csv_out(followup, "S7_3_followup")
+csv_out(short$match_pool, "S7_3_matching_years")
+```
+
+```{r s7-3, fig.width=7, fig.height=3.4}
+short_figure <- function(s) trajectory_figure(outcome_rows(list(new = s$rows)),
+  c("log2_Freq_COHA", "sur_mean_KENLM", "log_lift"), individual_frequency = TRUE)
+shorter <- short_figure(short)
+csv_out(shorter$stats, "S7_3_point_statistics")
+fig(shorter$plot, "Figure_S7_3")
+```
+
+A shorter observation window can also reflect the end of the corpus. A decline in the last observed log frequency does not establish that a word disappeared.
+
+## Software
+
+```{r si-session}
+sessionInfo()
+```

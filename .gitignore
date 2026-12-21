@@ -1,0 +1,22 @@
+# Local state
+.DS_Store
+.Rhistory
+.RData
+.Rproj.user/
+.ipynb_checkpoints/
+__pycache__/
+*.log
+*.tmp
+**/*_cache/
+# Optional diagnostic exports, not analysis inputs
+/code/results/*.csv
+# Large optional archives, original corpus and training output
+/data/COHA/
+/data/fresh_kenlm/
+/data/ngram model and raw surprisal data/
+/data/frequency_data/*.pkl
+/data/frequency_data/Google1gram_AllEnglish_2019.txt
+/data/frequency_data/SUBTLEXus.xlsx
+/data/history_df.csv
+*.arpa
+*.bin

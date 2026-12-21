@@ -1,0 +1,332 @@
+---
+title: "Lexical innovation: main analyses"
+lang: en
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+    toc_float: true
+    code_folding: hide
+    self_contained: true
+    mathjax: null
+---
+
+This report reads the supplied analysis tables. No raw corpus, model training or Python installation is necessary. To rebuild the tables and reproduce the supplement, see `06_preparation_and_supplement.Rmd`.
+
+## Analysis data
+
+```{r shared-setup, warning=FALSE}
+library(dplyr)
+library(tidyr)
+data_dir <- "../data"
+out <- "results"
+analysis_dir <- file.path(data_dir, "analysis")
+control <- "old&stable"
+dir.create(out, showWarnings = FALSE, recursive = TRUE)
+knitr::opts_chunk$set(message = FALSE, fig.align = "center", out.width = "100%", dpi = 240, fig.retina = 1)
+library(ggplot2)
+library(cowplot)
+
+paper_theme <- theme_classic(base_size = 12)
+
+# Save the publication PDF. knitr embeds the same plot in the HTML report.
+fig <- function(p, id) {
+  ggsave(file.path(out, paste0(id, ".pdf")), p, bg = "white",
+    width = knitr::opts_current$get("fig.width"), height = knitr::opts_current$get("fig.height"))
+  p
+}
+
+visible_legend <- function(plot) {
+  boxes <- cowplot::get_plot_component(plot, "guide-box", return_all = TRUE)
+  used <- Filter(function(g) inherits(g, "gtable") && length(g$grobs) > 0L, boxes)
+  stopifnot(length(used) == 1L)
+  used[[1]]
+}
+
+# Optional diagnostics only; neither report reads from the results folder.
+csv_out <- function(d, id) {
+  if (isTRUE(getOption("lexical.export_csv", FALSE))) {
+    write.csv(d, file.path(out, paste0(id, ".csv")), row.names = FALSE)
+  }
+}
+```
+
+```{r read-main, purl=FALSE}
+# There are two alignments for each shared control, not two independent words.
+read_panel <- function(name) read.csv(file.path(analysis_dir, name))
+panel <- read_panel("main_panel.csv.gz")
+panels <- split(panel, panel$cohort)
+stopifnot(setequal(names(panels), c("new", "unstable")),
+  !anyDuplicated(panel[c("cohort", "word", "relative_year")]),
+  all(count(panel, cohort, word)$n == 11L), all(panel$relative_year == panel$year - panel$Y0),
+  all(complete.cases(panel)), all(is.finite(panel$log_lift)))
+controls <- function(d) d$word[d$newold == control]
+stopifnot(setequal(controls(panels$new), controls(panels$unstable)))
+knitr::kable(summarise(panel, words = n_distinct(word), observations = n(), .by = c(cohort, newold)))
+```
+
+## Figure 1. Semantic similarity
+
+The histogram shows the 1800 distribution in the displayed range. The mean trajectory uses all finite values in each decade, including negative similarities.
+
+```{r figure-1, purl=FALSE, fig.width=11, fig.height=5}
+semantic_figure <- function(sim) {
+  chosen <- c("broadcast", "car", "cute", "fudge", "addict")
+  # The smaller trajectory table includes the all-word mean calculated in 06.
+  all_words <- filter(sim, word == "Mean across\nall words")
+  sim <- filter(sim, word != "Mean across\nall words")
+  a <- ggplot(filter(sim, year == 1800), aes(similarity)) +
+    geom_histogram(binwidth = .05, boundary = 0, fill = "grey35") +
+    geom_vline(xintercept = .45, linetype = "dashed", color = "#D7191C") +
+    scale_x_continuous(breaks = seq(0, 1, .1)) + coord_cartesian(xlim = c(0, 1), expand = FALSE) +
+    labs(x = "Semantic similarity with 2000 in 1800", y = NULL,
+         title = "Distribution of semantic similarity\nbetween year 1800 and 2000") +
+    paper_theme + theme(plot.title = element_text(hjust = .5))
+  keys <- c(chosen, "Mean across\nall words")
+
+  b <- ggplot(bind_rows(filter(sim, word %in% chosen), all_words), aes(year, similarity, color = word)) +
+    geom_hline(yintercept = c(.45, .70), linetype = "dashed", color = "#D7191C") +
+    geom_line(linewidth = .75) + geom_point(aes(shape = word), size = 1.5) +
+    scale_shape_manual(NULL, breaks = keys, values = setNames(c(rep(16, 5), 17), keys)) +
+    scale_color_manual(breaks = keys, values = setNames(
+      c("#0072B2", "#E69F00", "#009E73", "#CC79A7", "#56B4E9", "black"), keys)) +
+
+    labs(x = "Year", y = NULL, color = NULL, title = "Semantic similarity\nbetween year i and year 2000") +
+    guides(color = guide_legend(ncol = 1), shape = guide_legend(ncol = 1)) + paper_theme +
+    theme(plot.title = element_text(hjust = .5), legend.position = "inside",
+      legend.position.inside = c(.97, .05), legend.justification = c(1, 0))
+  plot_grid(a, b, labels = c("A", "B"), rel_widths = c(1, 1.35))
+}
+
+fig(semantic_figure(read_panel("similarity_plot.csv.gz")), "Figure_1")
+```
+
+## Figure 2. Two lexical histories
+
+The two examples use observed decades rather than aligned event time. GPT-2 is a separate measure, not a substitute for missing 3-gram estimates.
+
+```{r figure-2, purl=FALSE, fig.width=13, fig.height=4.5}
+example_figure <- function(raw) {
+  d <- filter(raw, word %in% c("broadcast", "gay"), year >= 1840)
+  specs <- c(log2_Freq_COHA = "Log frequency", semantic_sim_2000 = "Semantic similarity\nwith 2000",
+    sur_mean_KENLM = "3-gram surprisal", sur_mean_GPT2 = "GPT-2 surprisal")
+  panels <- lapply(names(specs), function(m) ggplot(d, aes(year, .data[[m]], color = word)) +
+    geom_line(na.rm = TRUE) + geom_point(na.rm = TRUE) + labs(title = specs[[m]], x = NULL, y = NULL) +
+    scale_color_manual(values = c(broadcast = "#2C7BB6", gay = "#D7191C"), name = NULL) +
+    scale_x_continuous(breaks = seq(1840, 2000, 40)) +
+    theme_classic(base_size = 16) + theme(plot.title = element_text(hjust = .5),
+      legend.text = element_text(size = 17), legend.position = "bottom"))
+
+  legend <- visible_legend(panels[[1]])
+  plot_grid(plot_grid(plotlist = lapply(panels, function(p) p + theme(legend.position = "none")), nrow = 1),
+    ggdraw() + draw_label("Year", size = 17), legend, ncol = 1, rel_heights = c(1, .10, .16))
+}
+
+fig(example_figure(read_panel("examples.csv")), "Figure_2")
+```
+
+## Figure 4. Change over eleven observation waves
+
+The same word-decade rows enter all four outcomes within each comparison. The log probability ratio equals negative 3-gram surprisal minus log base two COHA frequency. Ribbons are pointwise 95% confidence intervals for the mean across words.
+
+```{r shared-trajectories}
+# The same trajectory code is reused in S7.1 and S7.3.
+word_label <- c(new = "Newly emerged forms", unstable = "Semantic-change words",
+  "old&stable" = "Established, stable words")
+word_color <- c(new = "#D7191C", unstable = "#E69F00", "old&stable" = "#2C7BB6")
+analysis_label <- c(new = "New form", unstable = "Semantic change")
+metric_title <- list(sur_mean_KENLM = "3-gram surprisal", log2_Freq_COHA = expression(log[2]~frequency),
+  log_lift = expression(log[2](frac(italic(P)(w * "|" * c), italic(P)(w)))),
+  pmi_entropy_500 = "Contextual diversity")
+heading <- function(text) ggdraw() + draw_label(text, fontface = "bold", size = 13)
+
+legend_for <- function(counts, two_lines = FALSE, text_size = 9) {
+  ids <- intersect(names(word_label), names(counts))
+  d <- tibble(group = factor(rep(ids, each = 2), levels = ids), x = rep(1:2, length(ids)))
+  visible_legend(ggplot(d, aes(x, 0, color = group)) + geom_line(linewidth = 1) +
+    geom_point(size = 2) + scale_color_manual(values = word_color,
+      labels = paste0(word_label[ids], if (two_lines) "\n" else " ",
+        "(N = ", scales::comma(counts[ids]), ")"), name = NULL) +
+    guides(color = guide_legend(nrow = 1)) + theme_void() +
+    theme(legend.position = "bottom", legend.text = element_text(size = text_size)))
+}
+
+stack_plots <- function(panels, rows, counts, short = FALSE) {
+  nc <- length(panels) / length(rows)
+  strips <- lapply(seq_along(rows), function(i) {
+    j <- (i - 1) * nc + seq_len(nc)
+    body <- plot_grid(plotlist = panels[j], nrow = 1,
+      labels = LETTERS[j], label_size = 12, align = "h", axis = "tb")
+    if (!short) body <- plot_grid(heading(rows[i]), body, ncol = 1, rel_heights = c(.12, 1))
+    xlab <- if (short) "Years since word emergence" else "Years since Y0"
+    plot_grid(body, ggdraw() + draw_label(xlab, size = 11), ncol = 1, rel_heights = c(1, .12))
+
+  })
+  plot_grid(plotlist = c(strips, list(legend_for(counts,
+    text_size = if (nc == 3L && !short) 8 else 9))), ncol = 1,
+    rel_heights = c(rep(1, length(rows)), .16))
+}
+
+outcome_rows <- function(panels, with_entropy = FALSE) {
+  by_group <- lapply(names(panels), function(k) {
+    d <- panels[[k]]
+    z <- d |> select(word, newold, relative_year, all_of(names(metric_title)[1:3])) |>
+      pivot_longer(all_of(names(metric_title)[1:3]), names_to = "metric", values_to = "value")
+    if (with_entropy) z <- bind_rows(z, panels[[k]] |>
+      transmute(word, newold, relative_year, metric = "pmi_entropy_500", value = pmi_entropy_500))
+    mutate(z, cohort = k)
+  })
+  bind_rows(by_group)
+}
+
+trajectory_figure <- function(d, metrics = names(metric_title), individual_frequency = FALSE,
+                              titles = metric_title) {
+  stats <- d |>
+    summarise(n = n_distinct(word), mean = mean(value), se = sd(value)/sqrt(n),
+      .by = c(cohort, metric, newold, relative_year)) |>
+    mutate(lo = mean - qt(.975, n - 1) * se, hi = mean + qt(.975, n - 1) * se)
+  rows <- intersect(names(analysis_label), unique(d$cohort))
+  panel <- function(k, m) {
+    s <- filter(stats, cohort == k, metric == m) |> arrange(newold, relative_year)
+    x <- range(s$relative_year)
+    f <- ggplot(s, aes(relative_year, mean, color = newold)) +
+      geom_vline(xintercept = 0, color = "grey65", linetype = "dashed", linewidth = .35)
+    if (individual_frequency && m == "log2_Freq_COHA") {
+      z <- filter(d, cohort == k, metric == m, newold == k)
+      f <- f + geom_line(data = z, aes(relative_year, value, group = word, color = newold),
+        inherit.aes = FALSE, alpha = .10, linewidth = .23)
+    } else f <- f + geom_ribbon(aes(ymin = lo, ymax = hi, fill = newold), color = NA, alpha = .16)
+    # Share y scales for the same measure in the two rows.
+    y <- if (individual_frequency && m == "log2_Freq_COHA") range(c(z$value, s$mean))
+      else range(c(stats$lo[stats$metric == m], stats$hi[stats$metric == m]), finite = TRUE)
+    f + geom_line(linewidth = .75) + geom_point(size = 1.7) +
+      scale_color_manual(values = word_color, guide = "none") +
+      scale_fill_manual(values = word_color, guide = "none") +
+      scale_x_continuous(breaks = seq(x[1], x[2], if (k == "new") 20 else 25)) +
+      coord_cartesian(xlim = x + c(-5, 5), ylim = y) +
+      labs(x = NULL, y = NULL, title = titles[[m]]) + paper_theme +
+      theme(plot.title = element_text(hjust = .5))
+  }
+  panels <- unlist(lapply(rows, function(k) lapply(metrics, function(m) panel(k, m))),
+    recursive = FALSE)
+  counts <- count(distinct(d, word, newold), newold)
+  list(plot = stack_plots(panels, analysis_label[rows], setNames(counts$n, counts$newold),
+                         short = individual_frequency),
+    stats = stats, counts = counts)
+}
+```
+
+```{r figure-4, purl=FALSE, fig.width=8, fig.height=6}
+f4 <- trajectory_figure(outcome_rows(panels, with_entropy = TRUE))
+csv_out(f4$stats, "Figure_4_point_statistics")
+fig(f4$plot, "Figure_4")
+```
+
+## Table 1. Mixed-effects models
+
+Outcomes, time and log COHA frequency are standardized within each analysis. Lexical innovations are the reference group. A negative word-type coefficient means lower values for controls at **mean time** (year 50 for newly emerged forms and year 0 for semantic change), at equal log frequency. The interaction is the control slope minus the innovation slope. The model includes a random intercept for each word.
+
+```{r shared-models}
+fit_model <- function(d, outcome, target) {
+  d <- d |> filter(is.finite(.data[[outcome]]), is.finite(log2_Freq_COHA)) |>
+    mutate(newold = factor(newold, levels = c(target, control)), word = factor(word),
+      time_z = as.numeric(scale(relative_year)), frequency_z = as.numeric(scale(log2_Freq_COHA)),
+      response = .data[[outcome]], response_z = as.numeric(scale(response)))
+  fit <- lmerTest::lmer(response_z ~ time_z * newold + frequency_z + (1 | word),
+    data = d, control = lme4::lmerControl(optimizer = "bobyqa"))
+  list(model = fit, data = d, outcome = outcome, target = target)
+}
+
+fit_main <- function(panels) list(
+  newform_surprisal = fit_model(panels$new, "sur_mean_KENLM", "new"),
+  semantic_surprisal = fit_model(panels$unstable, "sur_mean_KENLM", "unstable"),
+  newform_diversity = fit_model(panels$new, "pmi_entropy_500", "new"),
+  semantic_diversity = fit_model(panels$unstable, "pmi_entropy_500", "unstable")
+)
+
+model_sizes <- function(fits) {
+  bind_rows(lapply(fits, function(f) summarise(f$data,
+    words = n_distinct(word), observations = n(), .by = newold)), .id = "model")
+}
+
+model_estimates <- function(fits) {
+  bind_rows(lapply(fits, function(f) {
+    z <- coef(summary(f$model))
+    beta <- z[, "Estimate"]
+    se <- z[, "Std. Error"]
+    tibble(term = rownames(z), beta, se, lower = beta - qnorm(.975)*se, upper = beta + qnorm(.975)*se,
+      p = 2 * pnorm(-abs(beta / se)), p_satterthwaite = z[, "Pr(>|t|)"],
+      word_sd = unname(attr(lme4::VarCorr(f$model)$word, "stddev")))
+
+  }), .id = "model")
+}
+
+# Match the manuscript's row order. Never derive SD from a rounded variance.
+save_table <- function(fits, id) {
+  models <- lapply(fits, function(f) f$model)
+  n <- length(models)
+  labels <- c("Newly emerged forms", "Semantic change words")
+  terms <- c("(Intercept)", "frequency_z", "time_z", "newoldold&stable", "time_z:newoldold&stable")
+  predictors <- c("(Intercept)", "Log frequency", "Years since Y0",
+    "Word type [lexical innovations]", "Years since Y0 × word type [lexical innovations]")
+  z <- model_estimates(fits)
+  csv_out(z, paste0(id, "_estimates"))
+  num <- function(x) sub("^-", "−", sprintf("%.2f", x))
+  row <- function(label, x, span = 1, line = FALSE) {
+    cells <- paste0('<td colspan="', span, '">', x, '</td>', collapse = "")
+    paste0(if (line) '<tr class="rule">' else '<tr>', '<th scope="row">', label, '</th>', cells, '</tr>')
+  }
+  fixed <- vapply(terms, function(term_id) {
+    d <- z[z$term == term_id, ]
+    stopifnot(identical(d$model, names(fits)))
+    v <- rbind(num(d$beta), paste(num(d$lower), "–", num(d$upper)),
+      ifelse(d$p < .001, "&lt;0.001", sprintf("%.3f", d$p)))
+    row(predictors[match(term_id, terms)], as.vector(v))
+  }, character(1))
+  stats <- vapply(models, function(m) {
+    v <- as.numeric(lme4::VarCorr(m)$word)
+    r <- performance::r2_nakagawa(m)
+    c(num(v), num(sqrt(v)), scales::comma(unname(lme4::ngrps(m))), scales::comma(nobs(m)),
+      sprintf("%.3f", r$R2_marginal), sprintf("%.3f", r$R2_conditional))
+  }, character(6))
+  page <- c('<style>
+  .lex-wrap{overflow-x:auto;margin:1.2em auto}
+  .lex-model{font:16px Georgia,serif;border-collapse:collapse;margin:auto;border-block:1px solid}
+  .lex-model tr.rule{border-bottom:1px solid}
+  .lex-model th,.lex-model td{padding:.32em .45em;vertical-align:middle;font-weight:400}
+  .lex-model th{text-align:left;min-width:11em}
+  .lex-model td{text-align:center;white-space:nowrap}
+  .lex-model tr.space{height:1.1em}</style>',
+    '<div class="lex-wrap"><table class="lex-model">',
+    if (n == 4L) row("", c("Predicting Surprisal", "Predicting Contextual Diversity"), 6, TRUE),
+    row("", if (n == 4L) rep(labels, 2) else paste0(labels, "<br>Surprisal"), 3, TRUE),
+    row("Fixed effects", rep(c("<i>β</i>", "95% CI", "<i>p</i>"), n), line = TRUE),
+    fixed, '<tr class="space"></tr>',
+    row("Random effects", rep(c("Variance", "SD", "Number"), n), line = TRUE),
+    row("Word ID", as.vector(stats[1:3, ])), row("Observations", stats[4, ], 3),
+    row("Marginal R²", stats[5, ], 3), row("Conditional R²", stats[6, ], 3),
+    '</table>',
+    '<p><i>Note.</i> Brackets identify the reference group. Word type is coded 0 for lexical innovations and 1 for established, stable words. The coefficient is the control minus innovation difference at mean time; the interaction is the corresponding slope difference.</p></div>')
+  writeLines(c('<!doctype html><meta charset="utf-8">', paste0("<title>", id, "</title>"), page),
+    file.path(out, paste0(id, ".html")), useBytes = TRUE)
+  cat(page, sep = "\n")
+}
+
+```
+
+```{r table-1, results='asis', purl=FALSE}
+main <- fit_main(panels)
+save_table(main, "Table_1")
+```
+
+The table reports two-sided Wald tests and 95% intervals. Word counts are unique within a model.
+
+```{r table-1-sizes, purl=FALSE}
+samples <- model_sizes(main)
+csv_out(samples, "Table_1_sample_sizes")
+knitr::kable(samples)
+```
+
+```{r main-session, purl=FALSE}
+sessionInfo()
+```

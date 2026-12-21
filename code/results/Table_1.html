@@ -1,0 +1,27 @@
+<!doctype html><meta charset="utf-8">
+<title>Table_1</title>
+<style>
+  .lex-wrap{overflow-x:auto;margin:1.2em auto}
+  .lex-model{font:16px Georgia,serif;border-collapse:collapse;margin:auto;border-block:1px solid}
+  .lex-model tr.rule{border-bottom:1px solid}
+  .lex-model th,.lex-model td{padding:.32em .45em;vertical-align:middle;font-weight:400}
+  .lex-model th{text-align:left;min-width:11em}
+  .lex-model td{text-align:center;white-space:nowrap}
+  .lex-model tr.space{height:1.1em}</style>
+<div class="lex-wrap"><table class="lex-model">
+<tr class="rule"><th scope="row"></th><td colspan="6">Predicting Surprisal</td><td colspan="6">Predicting Contextual Diversity</td></tr>
+<tr class="rule"><th scope="row"></th><td colspan="3">Newly emerged forms</td><td colspan="3">Semantic change words</td><td colspan="3">Newly emerged forms</td><td colspan="3">Semantic change words</td></tr>
+<tr class="rule"><th scope="row">Fixed effects</th><td colspan="1"><i>β</i></td><td colspan="1">95% CI</td><td colspan="1"><i>p</i></td><td colspan="1"><i>β</i></td><td colspan="1">95% CI</td><td colspan="1"><i>p</i></td><td colspan="1"><i>β</i></td><td colspan="1">95% CI</td><td colspan="1"><i>p</i></td><td colspan="1"><i>β</i></td><td colspan="1">95% CI</td><td colspan="1"><i>p</i></td></tr>
+<tr><th scope="row">(Intercept)</th><td colspan="1">0.25</td><td colspan="1">0.22 – 0.29</td><td colspan="1">&lt;0.001</td><td colspan="1">0.06</td><td colspan="1">−0.00 – 0.11</td><td colspan="1">0.056</td><td colspan="1">−1.07</td><td colspan="1">−1.12 – −1.03</td><td colspan="1">&lt;0.001</td><td colspan="1">0.08</td><td colspan="1">−0.00 – 0.17</td><td colspan="1">0.055</td></tr>
+<tr><th scope="row">Log frequency</th><td colspan="1">−0.77</td><td colspan="1">−0.78 – −0.76</td><td colspan="1">&lt;0.001</td><td colspan="1">−0.80</td><td colspan="1">−0.80 – −0.79</td><td colspan="1">&lt;0.001</td><td colspan="1">0.47</td><td colspan="1">0.46 – 0.48</td><td colspan="1">&lt;0.001</td><td colspan="1">0.55</td><td colspan="1">0.54 – 0.56</td><td colspan="1">&lt;0.001</td></tr>
+<tr><th scope="row">Years since Y0</th><td colspan="1">−0.07</td><td colspan="1">−0.08 – −0.06</td><td colspan="1">&lt;0.001</td><td colspan="1">−0.02</td><td colspan="1">−0.03 – −0.01</td><td colspan="1">&lt;0.001</td><td colspan="1">0.61</td><td colspan="1">0.60 – 0.62</td><td colspan="1">&lt;0.001</td><td colspan="1">0.35</td><td colspan="1">0.33 – 0.36</td><td colspan="1">&lt;0.001</td></tr>
+<tr><th scope="row">Word type [lexical innovations]</th><td colspan="1">−0.27</td><td colspan="1">−0.31 – −0.24</td><td colspan="1">&lt;0.001</td><td colspan="1">−0.06</td><td colspan="1">−0.12 – 0.00</td><td colspan="1">0.052</td><td colspan="1">1.16</td><td colspan="1">1.11 – 1.21</td><td colspan="1">&lt;0.001</td><td colspan="1">−0.09</td><td colspan="1">−0.17 – 0.00</td><td colspan="1">0.052</td></tr>
+<tr><th scope="row">Years since Y0 × word type [lexical innovations]</th><td colspan="1">0.09</td><td colspan="1">0.08 – 0.09</td><td colspan="1">&lt;0.001</td><td colspan="1">0.04</td><td colspan="1">0.03 – 0.05</td><td colspan="1">&lt;0.001</td><td colspan="1">−0.41</td><td colspan="1">−0.42 – −0.40</td><td colspan="1">&lt;0.001</td><td colspan="1">−0.17</td><td colspan="1">−0.18 – −0.16</td><td colspan="1">&lt;0.001</td></tr>
+<tr class="space"></tr>
+<tr class="rule"><th scope="row">Random effects</th><td colspan="1">Variance</td><td colspan="1">SD</td><td colspan="1">Number</td><td colspan="1">Variance</td><td colspan="1">SD</td><td colspan="1">Number</td><td colspan="1">Variance</td><td colspan="1">SD</td><td colspan="1">Number</td><td colspan="1">Variance</td><td colspan="1">SD</td><td colspan="1">Number</td></tr>
+<tr><th scope="row">Word ID</th><td colspan="1">0.14</td><td colspan="1">0.38</td><td colspan="1">6,681</td><td colspan="1">0.16</td><td colspan="1">0.40</td><td colspan="1">6,357</td><td colspan="1">0.27</td><td colspan="1">0.52</td><td colspan="1">6,681</td><td colspan="1">0.36</td><td colspan="1">0.60</td><td colspan="1">6,357</td></tr>
+<tr><th scope="row">Observations</th><td colspan="3">73,491</td><td colspan="3">69,927</td><td colspan="3">73,491</td><td colspan="3">69,927</td></tr>
+<tr><th scope="row">Marginal R²</th><td colspan="3">0.773</td><td colspan="3">0.761</td><td colspan="3">0.588</td><td colspan="3">0.426</td></tr>
+<tr><th scope="row">Conditional R²</th><td colspan="3">0.945</td><td colspan="3">0.951</td><td colspan="3">0.914</td><td colspan="3">0.904</td></tr>
+</table>
+<p><i>Note.</i> Brackets identify the reference group. Word type is coded 0 for lexical innovations and 1 for established, stable words. The coefficient is the control minus innovation difference at mean time; the interaction is the corresponding slope difference.</p></div>
